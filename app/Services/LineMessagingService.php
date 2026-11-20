@@ -121,7 +121,7 @@ class LineMessagingService
             Log::info("PaymentVoucherNotification: Normal Mode. TargetGroup: $targetGroup (Manager Group Config: " . config('services.line_messaging.manager_group_id') . ")");
         }
 
-        $formattedAmount = number_format($voucher->total_amount, 2);
+        $formattedAmount = number_format($voucher->net_amount, 2);
 
         $content = "{$icon} {$message}\n";
         $content .= "เลขที่: {$voucher->voucher_no}\n";
