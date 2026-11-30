@@ -2365,6 +2365,27 @@
                 }
             });
 
+            function ShowReceiptErrors(errors) {
+                $('.alert-danger').html('');
+                $.each(errors, function(key, value) {
+                    $('.alert-danger').show();
+                    $('.alert-danger').append('<strong><li>' + value + '</li></strong>');
+                    toastr.error(value, '', {
+                        timeOut: 8000
+                    });
+                });
+            }
+
+            function ShowReceiptAjaxError(xhr) {
+                var message = 'บันทึกไม่สำเร็จ กรุณาลองใหม่อีกครั้ง (รหัส ' + xhr.status + ')';
+                if (xhr.status === 401 || xhr.status === 419) {
+                    message = 'เซสชันหมดอายุ กรุณารีเฟรชหน้าแล้วเข้าสู่ระบบใหม่';
+                } else if (xhr.status === 0) {
+                    message = 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ต';
+                }
+                ShowReceiptErrors([message]);
+            }
+
             function FormatPromotionAmount(amount) {
                 var numericAmount = parseFloat(amount || 0);
                 return numericAmount.toLocaleString('th-TH', {
@@ -2620,6 +2641,12 @@
 
             $('#EditModal').on('show.bs.modal', function() {
                 ResetCalculatedPromotionPanel('edit');
+            });
+
+            $('#EditModal').on('hidden.bs.modal', function(e) {
+                if (e.target === this) {
+                    ResetReceiptDropzone('edit', true);
+                }
             });
 
             var calculatedPromotionPreviewTimers = {
@@ -2974,23 +3001,23 @@
             });
 
             let id;
-            let id2;
             $(document).on('click', '#getDeleteData', function(e) {
                 e.preventDefault();
                 $('.alert-danger').html('');
                 $('.alert-danger').hide();
                 $('.alert-success').html('');
                 $('.alert-success').hide();
-                id = $(this).data('id');
-                id2 = $(this).data('id2');
+                const image_name = $(this).attr('data-id');
+                const receipt_id = $(this).attr('data-id2');
                 $.ajax({
-                    url: "receipt_school/delete/" + id + "/" + id2,
+                    url: "receipt_school/delete/" + encodeURIComponent(image_name) + "/" + receipt_id,
                     method: 'PUT',
                     // async : false,
                     success: function(res) {
                         $('.imgs').html(res.imgs);
 
-                    }
+                    },
+                    error: ShowReceiptAjaxError
                 })
             })
 
@@ -3706,6 +3733,11 @@
 
                 });
                 console.log(arr);
+                var uploadError = GetReceiptUploadError('create');
+                if (uploadError) {
+                    ShowReceiptErrors([uploadError]);
+                    return;
+                }
                 var values = $("input[name='imgFiles2[]']")
                     .map(function() {
                         return $(this).val();
@@ -3717,9 +3749,14 @@
                     return;
                 }
                 // console.log(values);
+                var createButton = $(this).prop('disabled', true);
                 $.ajax({
                     url: "receipt_school/store",
                     method: 'post',
+                    error: ShowReceiptAjaxError,
+                    complete: function() {
+                        createButton.prop('disabled', false);
+                    },
                     data: {
                         /// type: $('#type').val(),
                         img: values,
@@ -3763,13 +3800,9 @@
                     },
                     success: function(result) {
                         if (result.errors) {
-                            $('.alert-danger').html('');
-                            $.each(result.errors, function(key, value) {
-                                $('.alert-danger').show();
-                                $('.alert-danger').append('<strong><li>' + value +
-                                    '</li></strong>');
-                            });
+                            ShowReceiptErrors(result.errors);
                         } else {
+                            ResetReceiptDropzone('create', false);
                             $('.alert-danger').hide();
                             $('.alert-success').show();
                             $('.alert-success').append('<strong><li>' + result.success +
@@ -3909,6 +3942,21 @@
                 //     entrance_fee.push(this.value);
                 // });
 
+                var uploadError = GetReceiptUploadError('edit');
+                if (uploadError) {
+                    ShowReceiptErrors([uploadError]);
+                    return;
+                }
+
+                var edit_parent = $('#EditParent').val() || [];
+                if (!edit_parent.length) {
+                    ShowReceiptErrors(['กรุณาเลือกผู้ปกครอง']);
+                    return;
+                }
+
+                // ใช้ id ของใบเสร็จที่แสดงอยู่ในฟอร์มเสมอ
+                var edit_receipt_id = $('#id_parent').val();
+
                 var values = $("input[name='imgFiles[]']")
                     .map(function() {
                         return $(this).val();
@@ -3922,15 +3970,15 @@
                 var updatePayload = {
                     img: values,
 
-                    id_parent: $('#id_parent').val(),
+                    id_parent: edit_receipt_id,
                     submission_date: $('#EditSubmissiondate').val(),
                     payment_type: $('#EditPayment').val(),
-                    name_parent: $('#EditParent').val()[0],
+                    name_parent: edit_parent[0],
                     student: $('#EditStudent').val(),
                     description: $('#EditDes').val(),
                     street_address: $('#EditAddress').val(),
                     postcode: $('#EditPostcode').val(),
-                    name_parent2: $('#EditParent').val()[0],
+                    name_parent2: edit_parent[0],
                     mobile: $('#EditMobile').val(),
                     source: $('#EditSource').val(),
                     referent_parent_id: $('#EditReferentParentId').val(),
@@ -3962,22 +4010,23 @@
                     updatePayload.calculated_promotion_campaign_ids = GetSelectedCalculatedPromotionIds('edit');
                 }
 
+                var editButton = $(this).prop('disabled', true);
                 $.ajax({
-                    url: "receipt_school/save/" + id,
+                    url: "receipt_school/save/" + edit_receipt_id,
                     method: 'PUT',
                     // async : false,
                     data: updatePayload,
+                    error: ShowReceiptAjaxError,
+                    complete: function() {
+                        editButton.prop('disabled', false);
+                    },
 
                     success: function(result) {
                         console.log(result);
                         if (result.errors) {
-                            $('.alert-danger').html('');
-                            $.each(result.errors, function(key, value) {
-                                $('.alert-danger').show();
-                                $('.alert-danger').append('<strong><li>' + value +
-                                    '</li></strong>');
-                            });
+                            ShowReceiptErrors(result.errors);
                         } else {
+                            ResetReceiptDropzone('edit', false);
                             $('.alert-danger').hide();
                             $('.alert-success').show();
                             $('.alert-success').append('<strong><li>' + result.success +
@@ -4260,237 +4309,200 @@
 
         });
 
-        var myDropzone = {};
-
-
-        Dropzone.options.myAwesomeDropzone2 = {
-            url: '{{ route('receipt_school.upload') }}',
-            headers: {
-                'X-CSRF-TOKEN': "{{ csrf_token() }}"
+        // อัปโหลดรูปหลักฐานการชำระเงิน (ใช้ร่วมกันทั้งหน้าเพิ่มและหน้าแก้ไข)
+        const RECEIPT_UPLOAD_MAX_FILES = 5;
+        // เผื่อขนาด header ของ request ไว้ 100 KB
+        const RECEIPT_UPLOAD_SERVER_LIMIT = {{ (int) \Symfony\Component\HttpFoundation\File\UploadedFile::getMaxFilesize() }} - 102400;
+        const RECEIPT_DROPZONES = {
+            create: {
+                element: '#my-awesome-dropzone2',
+                form: '#infinite',
+                input: 'imgFiles2[]',
+                preview: '#dropzone_preview2',
+                wrapper: '#dropzone-att',
             },
-            paramName: "file", // ชื่อไฟล์ปลายทางเมื่อ upload แบบ mutiple จะเป็น array
-            autoProcessQueue: true, // ใส่เพื่อไม่ให้อัพโหลดทันที หลังจากเลือกไฟล์
-            uploadMultiple: true, // อัพโหลดไฟล์หลายไฟล์
-            parallelUploads: 2, // ให้ทำงานพร้อมกัน 10 ไฟล์
-            maxFiles: 5, // ไฟล์สูงสุด 5 ไฟล์
-            maxfilesexceeded: function(file) {
-                this.removeAllFiles();
-                this.addFile(file);
+            edit: {
+                element: '#my-awesome-dropzone',
+                form: '#infiniteEdit',
+                input: 'imgFiles[]',
+                preview: '#dropzone_preview',
+                wrapper: '#dropzone-photo',
             },
-            addRemoveLinks: true, // อนุญาตให้ลบไฟล์ก่อนการอัพโหลด
-            maxFilesize: 10, // MB
-            renameFile: function(file) {
-                let newName = new Date().getTime() + '_' + file.name;
-                file.newName = newName;
-                return newName;
-            },
-            previewsContainer: "#dropzone_preview2", // ระบุ element เป้าหลาย
-            //previewTemplate: $('#template-preview').html(),
-            dictRemoveFile: "Remove", // ชื่อ ปุ่ม remove
-            dictCancelUpload: "Cancel", // ชื่อ ปุ่ม ยกเลิก
-            dictDefaultMessage: "<img height='60' src='https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSNsug8XTE5KVJEMECVvm8p43BZTdvZExoQ9Q&usqp=CAU'><br><font size='3'>Browse File</font>", // ข้อความบนพื้นที่แสดงรูปจะแสดงหลังจากโหลดเพจเสร็จ
-            dictFileTooBig: "ไม่อนุญาตให้อัพโหลดไฟล์เกิน 2 MB", //ข้อความแสดงเมื่อเลือกไฟล์ขนาดเกินที่กำหนด
-            acceptedFiles: "image/*", // อนุญาตให้เลือกไฟล์ประเภทรูปภาพได้
-            // The setting up of the dropzone
-            init: function() {
-                var myDropzone = this;
-                // var mockFile = { name: 'public/images/infinite.jpg', size: 12345, type: 'image/jpeg' };
-                // myDropzone.emit("addedfile", mockFile);
-                // myDropzone.emit("success", mockFile);
-                // myDropzone.emit("thumbnail", mockFile, "https://example.com")
-                // myDropzone = this;
-                this.on("addedfile", function(file) {
-                    //$('#infinite').append("<input type='text' class='form_none' name='imgFiles[]' value='" + file.name + "'/>");
-                    $('#infinite').append("<input type='text' id='" + file.newName +
-                        "' class='form_none' name='imgFiles2[]' value='" + file.newName + "'/>");
-                    file.previewElement.id = file.newName;
-                }).on("removedfile", function(file) {
-                    //alert(file.id);
-                    //var name = file.name;
-                    var name = file.previewElement.id;
+        };
 
-                    $.ajax({
-                        headers: {
-                            'X-CSRF-TOKEN': "{{ csrf_token() }}"
-                        },
-                        type: 'POST',
-                        url: '{{ route('receipt_school.delete') }}',
-                        data: {
-                            name: name,
-                        },
-                        success: function(data) {
-                            console.log('success: ' + data);
-                            var element = document.getElementById("infinite");
-                            var child = document.getElementById(name);
-                            element.removeChild(child);
-                            if (!document.getElementsByName('imgFiles2[]').length) {
-                                //alert();
-                                $('#dropzone_preview2').css("display", "none");
-                                $('#dropzone-att').addClass('form-focus-error');
-                                $('#dropzone-att')
-                                    .find('.form-error-message').css("display", "block");
-                                $('#dropzone-att').css('border', 'solid 1px red');
-                            }
-                        }
-                    });
+        function GetReceiptDropzone(mode) {
+            return document.querySelector(RECEIPT_DROPZONES[mode].element).dropzone;
+        }
 
-                    //var _ref;
-                    //return (_ref = file.previewElement) != null ? _ref.parentNode.removeChild(file.previewElement) : void 0;
+        function SetReceiptUploadState(mode, state) {
+            const wrapper = $(RECEIPT_DROPZONES[mode].wrapper);
+            const is_error = state === 'error';
+            wrapper.toggleClass('form-focus-error', is_error);
+            // สาเหตุจริงแสดงผ่าน toastr แล้ว จึงไม่แสดงข้อความ This field is required
+            wrapper.find('.form-error-message').css('display', 'none');
+            wrapper.css('border', is_error ? 'solid 1px red' : (state === 'success' ? 'solid 1px green' : ''));
+        }
 
-                }).on("maxfilesexceeded", function(file) {
-                    alert('allow maximum 5 file');
-                    this.removeFile(file);
-                }).on('complete', function(file) {
-                    let val = file.accepted;
-                    if (file.accepted == true) {
-                        obj = JSON.parse(file.xhr.response);
-                        //file.previewElement.id = obj.success;
-                        // console.log(obj.success);
-                        //alert(obj.success);
-                        //$('#infinite').append("<input type='text' id='" + obj.success +
-                        //   "' class='form_none' name='imgFiles2[]' value='" + obj.success + "'/>");
-                    }
-                    let val1 = file.name;
-                    $('#dropzone_preview2').css("display", "block");
-                    $('#dropzone-att').removeClass('form-focus-error');
-                    $('#dropzone-att')
-                        .find('.form-error-message').css("display", "none");
-                    $('#dropzone-att').css('border', 'solid 1px green');
-                    if (document.getElementsByName('imgFiles2[]').length) {
-                        //$('#error_div').css('display', 'none');
-                    }
-                }).on("success", function(file) {
-                    //var responseText = file.id // or however you would point to your assigned file ID here;
-                    //console.log(response); // console should show the ID you pointed to
-                    // do stuff with file.id ...
-                });
-                /*this.on("addedfile", function(file) {
+        function RefreshReceiptUploadState(mode) {
+            const files = GetReceiptDropzone(mode).files;
+            $(RECEIPT_DROPZONES[mode].preview).css('display', files.length ? 'block' : 'none');
 
-                }).on("removedfile", function(file) {
-
-                }).on("thumbnail", function(file) {
-
-                }).on("error", function(file) {
-
-                }).on("processing", function(file) {
-
-                }).on("uploadprogress", function(file) {
-
-                });*/
-
+            if (files.some(file => file.status === Dropzone.ERROR)) {
+                SetReceiptUploadState(mode, 'error');
+            } else if (files.some(file => file.status === Dropzone.SUCCESS)) {
+                SetReceiptUploadState(mode, 'success');
+            } else {
+                SetReceiptUploadState(mode, '');
             }
         }
 
-        Dropzone.options.myAwesomeDropzone = {
-            url: '{{ route('receipt_school.upload') }}',
-            headers: {
-                'X-CSRF-TOKEN': "{{ csrf_token() }}"
-            },
-            paramName: "file", // ชื่อไฟล์ปลายทางเมื่อ upload แบบ mutiple จะเป็น array
-            autoProcessQueue: true, // ใส่เพื่อไม่ให้อัพโหลดทันที หลังจากเลือกไฟล์
-            uploadMultiple: true, // อัพโหลดไฟล์หลายไฟล์
-            parallelUploads: 2, // ให้ทำงานพร้อมกัน 10 ไฟล์
-            maxFiles: 5, // ไฟล์สูงสุด 5 ไฟล์
-            maxfilesexceeded: function(file) {
-                this.removeAllFiles();
-                this.addFile(file);
-            },
-            addRemoveLinks: true, // อนุญาตให้ลบไฟล์ก่อนการอัพโหลด
-            maxFilesize: 10, // MB
-            previewsContainer: "#dropzone_preview", // ระบุ element เป้าหลาย
-            //previewTemplate: $('#template-preview').html(),
-            dictRemoveFile: "Remove", // ชื่อ ปุ่ม remove
-            renameFile: function(file) {
-                let newName = new Date().getTime() + '_' + file.name;
-                file.newName = newName;
-                return newName;
-            },
-            dictCancelUpload: "Cancel", // ชื่อ ปุ่ม ยกเลิก
-            dictDefaultMessage: "<img height='60' src='https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSNsug8XTE5KVJEMECVvm8p43BZTdvZExoQ9Q&usqp=CAU'><br><font size='3'>Browse File</font>", // ข้อความบนพื้นที่แสดงรูปจะแสดงหลังจากโหลดเพจเสร็จ
-            dictFileTooBig: "ไม่อนุญาตให้อัพโหลดไฟล์เกิน 2 MB", //ข้อความแสดงเมื่อเลือกไฟล์ขนาดเกินที่กำหนด
-            acceptedFiles: "image/*", // อนุญาตให้เลือกไฟล์ประเภทรูปภาพได้
-
-            // The setting up of the dropzone
-            init: function() {
-                myDropzone = this;
-                this.on("addedfile", function(file) {
-                    //$('#infinite').append("<input type='text' class='form_none' name='imgFiles[]' value='" + file.newName + "'/>");
-                    $('#infiniteEdit').append("<input type='text' id='" + file.newName +
-                        "' class='form_none' name='imgFiles[]' value='" + file.newName + "'/>");
-                    file.previewElement.id = file.newName;
-                }).on("removedfile", function(file) {
-                    //alert(file.id);
-                    //var name = file.name;
-                    var name = file.previewElement.id;
-
-                    $.ajax({
-                        headers: {
-                            'X-CSRF-TOKEN': "{{ csrf_token() }}"
-                        },
-                        type: 'POST',
-                        url: '{{ route('receipt_school.delete') }}',
-                        data: {
-                            name: name,
-                        },
-                        success: function(data) {
-                            console.log('success: ' + data);
-                            var element = document.getElementById("infinite");
-                            var child = document.getElementById(name);
-                            element.removeChild(child);
-                            if (!document.getElementsByName('imgFiles[]').length) {
-                                $('#dropzone_preview').css("display", "none");
-                                $('#dropzone-photo').addClass('form-focus-error');
-                                $('#dropzone-photo')
-                                    .find('.form-error-message').css("display", "block");
-                                $('#dropzone-photo').css('border', 'solid 1px red');
-                            }
-                        }
-                    });
-
-                    //var _ref;
-                    //return (_ref = file.previewElement) != null ? _ref.parentNode.removeChild(file.previewElement) : void 0;
-
-                }).on("maxfilesexceeded", function(file, response) {
-                    alert('allow maximum 5 file');
-                    this.removeFile(file);
-                }).on('complete', function(file) {
-                    let val = file.accepted;
-                    if (file.accepted == true) {
-                        obj = JSON.parse(file.xhr.response);
-                        //file.previewElement.id = obj.success;
-                        console.log(obj.success);
-                        //$('#infinite').append("<input type='text' id='" + obj.success +
-                        //    "' class='form_none' name='imgFiles[]' value='" + obj.success + "'/>");
-                    }
-                    let val1 = file.name;
-                    $('#dropzone_preview').css("display", "block");
-                    $('#dropzone-photo').removeClass('form-focus-error');
-                    $('#dropzone-photo')
-                        .find('.form-error-message').css("display", "none");
-                    $('#dropzone-photo').css('border', 'solid 1px green');
-                    if (document.getElementsByName('imgFiles[]').length) {
-                        //$('#error_div').css('display', 'none');
-                    }
-                }).on("success", function(file) {
-                    //var responseText = file.id // or however you would point to your assigned file ID here;
-                    //console.log(response); // console should show the ID you pointed to
-                    // do stuff with file.id ...
-                });
-                /*this.on("addedfile", function(file) {
-
-                }).on("removedfile", function(file) {
-
-                }).on("thumbnail", function(file) {
-
-                }).on("error", function(file) {
-
-                }).on("processing", function(file) {
-
-                }).on("uploadprogress", function(file) {
-
-                });*/
-
+        function GetReceiptUploadError(mode) {
+            const files = GetReceiptDropzone(mode).files;
+            if (files.some(file => file.status === Dropzone.ERROR)) {
+                return 'มีรูปที่อัปโหลดไม่สำเร็จ กรุณากด Remove รูปนั้นแล้วอัปโหลดใหม่ก่อนบันทึก';
             }
+            if (files.some(file => file.status !== Dropzone.SUCCESS)) {
+                return 'กำลังอัปโหลดรูป กรุณารอให้เสร็จก่อนบันทึก';
+            }
+            return null;
         }
+
+        // ล้างรูปที่ค้างอยู่ เพื่อไม่ให้รูปของใบเสร็จก่อนหน้าติดไปกับใบถัดไป
+        function ResetReceiptDropzone(mode, delete_from_server) {
+            const dropzone = GetReceiptDropzone(mode);
+            dropzone.keepServerFile = !delete_from_server;
+            dropzone.removeAllFiles(true);
+            dropzone.keepServerFile = false;
+            $(RECEIPT_DROPZONES[mode].form).find("input[name='" + RECEIPT_DROPZONES[mode].input + "']").remove();
+            RefreshReceiptUploadState(mode);
+        }
+
+        function DeletePendingReceiptImage(name) {
+            $.ajax({
+                headers: {
+                    'X-CSRF-TOKEN': "{{ csrf_token() }}"
+                },
+                type: 'POST',
+                url: '{{ route('receipt_school.delete') }}',
+                data: {
+                    name: name,
+                },
+            });
+        }
+
+        // ย่อเฉพาะรูปที่ใหญ่เกินที่เซิร์ฟเวอร์รับได้ ถ้าย่อไม่ได้ให้ส่งไฟล์เดิมไปให้เซิร์ฟเวอร์ตรวจ
+        function ShrinkReceiptImage(file, done) {
+            if (file.size <= RECEIPT_UPLOAD_SERVER_LIMIT) {
+                return done(file);
+            }
+
+            const url = URL.createObjectURL(file);
+            const image = new Image();
+            image.onerror = function() {
+                URL.revokeObjectURL(url);
+                done(file);
+            };
+            image.onload = function() {
+                URL.revokeObjectURL(url);
+                const attempts = [[2400, 0.9], [2000, 0.85], [1600, 0.8], [1200, 0.75]];
+                const try_next = function() {
+                    const attempt = attempts.shift();
+                    if (!attempt) {
+                        return done(file);
+                    }
+                    const scale = Math.min(1, attempt[0] / Math.max(image.naturalWidth, image.naturalHeight));
+                    const canvas = document.createElement('canvas');
+                    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+                    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+                    const context = canvas.getContext('2d');
+                    context.fillStyle = '#ffffff';
+                    context.fillRect(0, 0, canvas.width, canvas.height);
+                    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+                    canvas.toBlob(function(blob) {
+                        if (blob && blob.size <= RECEIPT_UPLOAD_SERVER_LIMIT) {
+                            return done(blob);
+                        }
+                        try_next();
+                    }, 'image/jpeg', attempt[1]);
+                };
+                try_next();
+            };
+            image.src = url;
+        }
+
+        function BuildReceiptDropzoneOptions(mode) {
+            const config = RECEIPT_DROPZONES[mode];
+
+            return {
+                url: '{{ route('receipt_school.upload') }}',
+                headers: {
+                    'X-CSRF-TOKEN': "{{ csrf_token() }}"
+                },
+                paramName: "file", // ชื่อไฟล์ปลายทางเมื่อ upload แบบ mutiple จะเป็น array
+                autoProcessQueue: true,
+                uploadMultiple: true, // ส่งเป็น file[] ตามที่เซิร์ฟเวอร์รับ
+                parallelUploads: 1, // ส่งทีละไฟล์ เพื่อไม่ให้ขนาดรวมเกิน post_max_size
+                maxFiles: RECEIPT_UPLOAD_MAX_FILES,
+                addRemoveLinks: true, // อนุญาตให้ลบไฟล์ก่อนการอัพโหลด
+                maxFilesize: 10, // MB
+                transformFile: ShrinkReceiptImage,
+                // ไม่ใช้ชื่อไฟล์เดิม เพราะชื่อที่ยาวหรือมีอักขระพิเศษทำให้บันทึกไม่ได้
+                renameFile: function(file) {
+                    const extension = (file.name.match(/\.([A-Za-z0-9]{1,5})$/) || [null, 'jpg'])[1].toLowerCase();
+                    file.newName = Date.now() + '_' + Math.random().toString(36).slice(2, 12) + '.' + extension;
+                    return file.newName;
+                },
+                previewsContainer: config.preview, // ระบุ element เป้าหลาย
+                dictRemoveFile: "Remove", // ชื่อ ปุ่ม remove
+                dictCancelUpload: "Cancel", // ชื่อ ปุ่ม ยกเลิก
+                dictCancelUploadConfirmation: null,
+                dictDefaultMessage: "<img height='60' src='https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSNsug8XTE5KVJEMECVvm8p43BZTdvZExoQ9Q&usqp=CAU'><br><font size='3'>Browse File</font>", // ข้อความบนพื้นที่แสดงรูปจะแสดงหลังจากโหลดเพจเสร็จ
+                dictFileTooBig: "ไม่อนุญาตให้อัพโหลดไฟล์เกิน @{{maxFilesize}} MB", //ข้อความแสดงเมื่อเลือกไฟล์ขนาดเกินที่กำหนด
+                dictInvalidFileType: "อนุญาตเฉพาะไฟล์รูปภาพเท่านั้น",
+                dictMaxFilesExceeded: "อัปโหลดได้ไม่เกิน " + RECEIPT_UPLOAD_MAX_FILES + " รูป",
+                acceptedFiles: "image/*", // อนุญาตให้เลือกไฟล์ประเภทรูปภาพได้
+                init: function() {
+                    const dropzone = this;
+
+                    dropzone.on("addedfile", function() {
+                        $(config.preview).css('display', 'block');
+                    }).on("success", function(file) {
+                        // เพิ่มชื่อไฟล์ลงฟอร์มเฉพาะเมื่ออัปโหลดสำเร็จจริง
+                        $('<input>', {
+                            type: 'text',
+                            class: 'form_none',
+                            name: config.input,
+                            value: file.newName
+                        }).appendTo(config.form);
+                    }).on("error", function(file, message, xhr) {
+                        let text = typeof message === 'string' ? message : (message && (message.error || message.message));
+                        if (xhr && (xhr.status === 401 || xhr.status === 419)) {
+                            text = 'เซสชันหมดอายุ กรุณารีเฟรชหน้าแล้วเข้าสู่ระบบใหม่';
+                        } else if (xhr && xhr.status === 413) {
+                            text = 'ไฟล์มีขนาดใหญ่เกินที่เซิร์ฟเวอร์กำหนด';
+                        }
+                        toastr.error(text || 'อัปโหลดรูปไม่สำเร็จ', '', {
+                            timeOut: 8000
+                        });
+                    }).on("maxfilesexceeded", function(file) {
+                        dropzone.removeFile(file);
+                    }).on("removedfile", function(file) {
+                        $(config.form).find("input[name='" + config.input + "']").filter(function() {
+                            return this.value === file.newName;
+                        }).remove();
+
+                        if (file.status === Dropzone.SUCCESS && !dropzone.keepServerFile) {
+                            DeletePendingReceiptImage(file.newName);
+                        }
+                        RefreshReceiptUploadState(mode);
+                    }).on("complete", function() {
+                        RefreshReceiptUploadState(mode);
+                    });
+                }
+            };
+        }
+
+        Dropzone.options.myAwesomeDropzone2 = BuildReceiptDropzoneOptions('create');
+        Dropzone.options.myAwesomeDropzone = BuildReceiptDropzoneOptions('edit');
     </script>
 @endsection

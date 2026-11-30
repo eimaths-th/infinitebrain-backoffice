@@ -30,6 +30,7 @@ use Carbon\Carbon;
 use App\Services\PromotionEligibilityService;
 use App\Services\ReceiptPromotionUsageService;
 use App\Services\StatusService;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Validation\Rule;
 
@@ -408,23 +409,37 @@ class ReceiptSchoolController extends Controller
     }
     public function fileStore(Request $request)
     {
-        $filecount = count($request->file('file'));
+        $validator = Validator::make(
+            $request->all(),
+            [
+                'file' => 'required|array',
+                'file.*' => 'required|file|mimes:jpg,jpeg,png,gif,webp,bmp,heic,heif|max:10240',
+            ],
+            [
+                'file.required' => 'ไม่พบไฟล์ที่อัปโหลด',
+                'file.*.uploaded' => 'อัปโหลดไม่สำเร็จ ไฟล์มีขนาดใหญ่เกินที่เซิร์ฟเวอร์กำหนด (' . ini_get('upload_max_filesize') . ')',
+                'file.*.mimes' => 'อนุญาตเฉพาะไฟล์รูปภาพเท่านั้น',
+                'file.*.max' => 'ไม่อนุญาตให้อัปโหลดไฟล์เกิน 10 MB',
+            ]
+        );
+        if ($validator->fails()) {
+            $message = $validator->errors()->first();
+            return response()->json(['error' => $message, 'message' => $message], 422);
+        }
+
+        File::ensureDirectoryExists(public_path('receipt_form_school'));
+
         $newname = "";
-        for ($i = 0; $i <= ($filecount - 1); $i++) {
-            $image = $request->file('file')[$i];
-
+        foreach ($request->file('file') as $image) {
             $imageName = $image->getClientOriginalName();
-            $oldfile = FileUpload::where('oldname', $imageName)->get();
-            if (!is_array($oldfile)) {
+            // ใช้นามสกุลจากเนื้อไฟล์จริง และไม่นำชื่อไฟล์จากผู้ใช้มาตั้งชื่อไฟล์บนเซิร์ฟเวอร์
+            $newname = Str::random(40) . '_' . time() . '.' . ($image->guessExtension() ?: 'jpg');
+            $image->move(public_path('receipt_form_school'), $newname);
 
-                $newname = Str::random(40) . "_" . $imageName;
-                $image->move(public_path('receipt_form_school'), $newname);
-
-                $imageUpload = new FileUpload();
-                $imageUpload->filename = $newname;
-                $imageUpload->oldname = $imageName;
-                $imageUpload->save();
-            }
+            $imageUpload = new FileUpload();
+            $imageUpload->filename = $newname;
+            $imageUpload->oldname = $imageName;
+            $imageUpload->save();
         }
         return response()->json(['success' => $newname]);
     }
@@ -432,13 +447,75 @@ class ReceiptSchoolController extends Controller
     {
 
         $filename =  $request->get('name');
-        $oldfile = FileUpload::where('oldname', $filename)->get();
-        $path = public_path() . '/receipt_form_school/' . $oldfile[0]->filename;
-        if (file_exists($path)) {
-            unlink($path);
-            FileUpload::where('oldname', $filename)->delete();
+        foreach (FileUpload::where('oldname', $filename)->get() as $oldfile) {
+            $path = public_path() . '/receipt_form_school/' . $oldfile->filename;
+            if (file_exists($path)) {
+                unlink($path);
+            }
+            $oldfile->delete();
         }
         return $filename;
+    }
+
+    /**
+     * แปลงชื่อไฟล์ที่หน้าเว็บส่งมาเป็นไฟล์ที่อัปโหลดรอไว้จริง พร้อมรายชื่อที่หาไม่พบ
+     */
+    private function FindPendingReceiptImages($names): array
+    {
+        $uploads = [];
+        $missing = [];
+
+        foreach (array_unique(array_filter((array) $names)) as $name) {
+            $upload = FileUpload::where('oldname', $name)->first();
+            if ($upload && File::exists(public_path('receipt_form_school/' . $upload->filename))) {
+                $uploads[] = $upload;
+            } else {
+                $missing[] = $name;
+            }
+        }
+
+        return ['uploads' => $uploads, 'missing' => $missing];
+    }
+
+    private function MissingReceiptImageErrors(array $missing): array
+    {
+        return array_map(function ($name) {
+            return 'ไม่พบไฟล์รูปหลักฐานการชำระเงิน ' . e($name) . ' กรุณาลบรูปแล้วอัปโหลดใหม่อีกครั้ง';
+        }, $missing);
+    }
+
+    private function MoveReceiptImage(FileUpload $upload): string
+    {
+        File::ensureDirectoryExists(public_path('receipts_form_school'));
+        File::move(
+            public_path('receipt_form_school/' . $upload->filename),
+            public_path('receipts_form_school/' . $upload->filename)
+        );
+        FileUpload::where('filename', $upload->filename)->delete();
+
+        return $upload->filename;
+    }
+
+    private function SplitReceiptImages($file_att): array
+    {
+        return array_values(array_filter(explode('|', (string) $file_att), function ($image) {
+            return trim($image) !== '';
+        }));
+    }
+
+    private function RenderEditableReceiptImages($file_att, $receipt_id): string
+    {
+        $html = '';
+        foreach ($this->SplitReceiptImages($file_att) as $image) {
+            $html .= '
+                <div class="col-md-4 text-center mb-3 ">
+                <img src="' . url('/') . '/receipts_form_school/' . rawurlencode($image) . '" class=" mt-5 mb-3" height="400" width="300">
+                <a href="#" class="btn btn-xs btn-danger btn-edit" id="getDeleteData" data-id2="' . e($receipt_id) . '" data-id="' . e($image) . '">delete </a>
+                </div>
+                ';
+        }
+
+        return $html;
     }
 
     public function textWatermark($image, $text)
@@ -1533,31 +1610,7 @@ class ReceiptSchoolController extends Controller
         }
 
 
-        $html = "";
-
-
-        $pic = explode('|', $data->file_att);
-        $x = 0;
-        foreach ($pic as $pics) {
-            if ($pic != Null || $pic != "") {
-                if ($pics != Null || $pics != "") {
-                    // echo("1");
-                    ///$this->textWatermark($pics, 'Receipt Number : ' . $data->receipt_number);
-
-                    //$retu = str_replace('receipt_form_images', 'receipt_form_watermark_images', $urla);
-                    //$html .= '<img src="' . url('/') . '/receipt_form_watermark_images/' . $pics . '" class="me-3 mt-5 mb-5" height="400" >';
-                    $html .= '
-                <div class="col-md-4 text-center mb-3 ">
-                <img src="' . url('/') . '/receipts_form_school/' . $pics . '" class=" mt-5 mb-3" height="400" width="300">
-                <a href="#" class="btn btn-xs btn-danger btn-edit" id="getDeleteData" data-id2="' . $data->id . '" data-id="' . $pics . '">delete </a>
-                </div>
-                ';
-                }
-            } else {
-                // echo("2");
-                $html = "";
-            }
-        }
+        $html = $this->RenderEditableReceiptImages($data->file_att, $data->id);
 
         $current_campaign_ids = \App\Models\ReceiptPromotionUsage::where('receipt_school_id', $id)
             ->pluck('promotion_campaign_id')
@@ -1832,7 +1885,7 @@ class ReceiptSchoolController extends Controller
 
         $data2 = ParentRegister::find($data->name_parent) ?: (object)['name_parent' => ''];
         $html = "";
-        $pic = explode('|', $data->file_att);
+        $pic = $this->SplitReceiptImages($data->file_att);
 
 
         foreach ($pic as $pics) {
@@ -1843,7 +1896,7 @@ class ReceiptSchoolController extends Controller
 
             // $html .= '<img src="' . url('/') . '/receipts_form_school/' . $pics . '" class="me-3 mt-5 mb-5" height="400" >';
             $html .= '<div class="image-container">
-            <img src="' . url('/') . '/receipts_form_school/' . $pics . '">
+            <img src="' . url('/') . '/receipts_form_school/' . rawurlencode($pics) . '">
           </div>';
         }
 
@@ -2424,21 +2477,14 @@ class ReceiptSchoolController extends Controller
         }
 
         // dd($typeRec)
-        $filesb = $request->get('img');
-
-        $filebs = "";
-        foreach ($filesb as $fileb) {
-            //echo $fileb;
-            $oldfile = FileUpload::where('oldname', $fileb)->first();
-            if ($oldfile) {
-                $filebs .= $oldfile->filename . "|";
-                File::ensureDirectoryExists(public_path('receipts_form_school'));
-                File::move(public_path() . '/receipt_form_school/' . $oldfile->filename, public_path() . '/receipts_form_school/' . $oldfile->filename);
-                FileUpload::where('filename', $oldfile->filename)->delete();
-            }
+        $receipt_images = $this->FindPendingReceiptImages($request->get('img'));
+        if (!empty($receipt_images['missing'])) {
+            return response()->json(['errors' => $this->MissingReceiptImageErrors($receipt_images['missing'])]);
         }
 
-        $filebs = rtrim($filebs, "|");
+        $filebs = implode('|', array_map(function ($upload) {
+            return $this->MoveReceiptImage($upload);
+        }, $receipt_images['uploads']));
 
 
         $st = $request->get('student');
@@ -2598,50 +2644,24 @@ class ReceiptSchoolController extends Controller
 
     public function deleteImg($id, $id2)
     {
-        $dataimg = Receipt_School::find($id2);
-        $img = $dataimg->file_att;
-        $img = explode("|", $img);
+        $receipt = Receipt_School::findOrFail($id2);
+        $images = array_filter($this->SplitReceiptImages($receipt->file_att), function ($image) use ($id) {
+            return $image !== $id;
+        });
 
-        if (($key = array_search($id, $img)) !== false) {
-            unset($img[$key]);
-        }
-        $dataNew = "";
-        foreach ($img as $fileb) {
-            $dataNew .= $fileb . "|";
-        }
-        $dataNew = rtrim($dataNew, "|");
+        $receipt->update(['file_att' => implode('|', $images)]);
 
-
-        Receipt_School::find($id2)->update(['file_att' => $dataNew]);
-
-
-        $link = (url('/') . '/receipts_form_school/' . $id);
-
-
-        $html = "";
-        $pic = explode('|', $dataNew);
-        foreach ($pic as $pics) {
-            if ($pics != NULL && $pics != "") {
-                $html .= '
-                <div class="col-md-4 text-center mb-3 ">
-                <img src="' . url('/') . '/receipts_form_school/' . $pics . '" class=" mt-5 mb-3" height="400" width="300">
-                <a href="#" class="btn btn-xs btn-danger btn-edit" id="getDeleteData" data-id2="' . $id2 . '" data-id="' . $pics . '">delete </a>
-                </div>
-                ';
-            } else {
-                $html = "";
-            }
-        }
-
-
-
-        return response()->json(['imgs' => $html]);
+        return response()->json(['imgs' => $this->RenderEditableReceiptImages($receipt->file_att, $receipt->id)]);
     }
 
     public function update(Request $request, $id)
     {
         // dd($request);
         $Receipt_School =  Receipt_School::find($id);
+
+        if (!$Receipt_School || (string) $request->get('id_parent') !== (string) $Receipt_School->id) {
+            return response()->json(['errors' => ['ไม่พบใบเสร็จที่ต้องการแก้ไข กรุณาปิดหน้าต่างแล้วเปิดใหม่อีกครั้ง']]);
+        }
 
         $validator =  Validator::make(
             $request->all(),
@@ -2652,6 +2672,9 @@ class ReceiptSchoolController extends Controller
                 'source' => 'nullable|string|max:255',
                 'referent_parent_id' => 'nullable|integer|exists:parent,id',
                 'referent_parent_name' => 'nullable|string|max:255',
+                'student' => 'required|array',
+                'img' => 'nullable|array',
+                'rrsub' => 'required|array',
                 'student_id' => 'required|array', // Validate that it's an array
                 'student_id.*' => 'required', // Validate each element in the array
 
@@ -2670,6 +2693,8 @@ class ReceiptSchoolController extends Controller
             ],
             [
 
+                'student.required' => 'กรุณาเลือกนักเรียน',
+                'rrsub.required' => 'ต้องมีรายการในใบเสร็จอย่างน้อย 1 รายการ',
                 'student_id.*.required' => 'ระบุชื่อ นร ในรายการใบเสร็จ',
 
             ]
@@ -2690,26 +2715,8 @@ class ReceiptSchoolController extends Controller
                 return response()->json(['errors' => ['Promotion ที่เลือกไม่ได้เปิดใช้งาน']]);
             }
         }
-        $img = $request->get('img');
-        $stu = "";
-        if ($img != Null || $img != "") {
-
-
-            foreach ($img as $fileb) {
-                //echo $filea;
-                // $stu .= $sss . "|";
-                $oldfile = FileUpload::where('oldname', $fileb)->first();
-                if ($oldfile) {
-                    $stu .= $oldfile->filename . "|";
-                    File::ensureDirectoryExists(public_path('receipts_form_school'));
-                    File::move(public_path() . '/receipt_form_school/' . $oldfile->filename, public_path() . '/receipts_form_school/' . $oldfile->filename);
-                    FileUpload::where('filename', $oldfile->filename)->delete();
-                }
-            }
-        }
 
         //parent //student
-        $id_parent = $request->get('id_parent');
         $st = $request->get('student');
 
         $stud = "";
@@ -2743,13 +2750,6 @@ class ReceiptSchoolController extends Controller
         }
 
 
-        $dataimg = Receipt_School::find($id_parent);
-        if ($dataimg->file_att != Null && $dataimg->file_att != "") {
-            $stu = $dataimg->file_att . "|" . $stu;
-            $stu = rtrim($stu, "|");
-        }
-        Receipt_School::find($id_parent)->update(['file_att' => $stu, 'type' => $typeRec]);
-        //
         $rrid  = $request->get('rrid');
         $std_id  = $request->get('student_id');
         $rrsub  = $request->get('rrsub');
@@ -2772,17 +2772,6 @@ class ReceiptSchoolController extends Controller
         //add student to request
         // media_price
         $request->request->add(['pid' => $stud]);
-
-        $Receipt_School_old = $Receipt_School->toArray();
-        
-        $update_data = $request->all();
-        // Ensure is_vat is captured as 0 or 1
-        $update_data['is_vat'] = $request->get('is_vat', 1);
-        $update_data['referent_parent_id'] = $this->ResolveReceiptReferentParentId($request);
-        $update_data['referent_parent_name'] = $this->ResolveReceiptReferentParentName($request);
-        
-        $Receipt_School->update($update_data);
-        $Receipt_School_arry = $Receipt_School->toArray();
 
         $rdata = array();
 
@@ -2815,119 +2804,161 @@ class ReceiptSchoolController extends Controller
             return response()->json(['errors' => $period_errors]);
         }
 
-        foreach ($SchoolPrice as $price) {
-            $price->delete();
-        }
-        $SchoolPrice_new = [];
-        for ($xx = 0; $xx < count($rrsub); $xx++) {
-            $grp = Subject::find($rrsub[$xx]);
-
-            if ($rrcourse[$xx] === '3') {
-                $rrbookprice[$xx] = null;
-            } else {
-                $media_name[$xx] = null;
-                $media_price[$xx] = null;
-            }
-
-            if ($rrtype[$xx] != "" && $rrtype[$xx] != NULL) {
-
-                $rdata = new SchoolPrice([
-                    'rid' => $id,
-                    'student_id' => $std_id[$xx],
-                    'subject' => $rrsub[$xx],
-                    'course_type' => $rrcourse[$xx],
-                    'group' => $grp->group,
-                    'level' => $rrlevel[$xx],
-                    'week' => $rrweek[$xx],
-                    'qty' => $rrqty[$xx],
-                    'book' => $rrbook[$xx],
-                    'bookprice' => $rrbookprice[$xx],
-                    'type' => $rrtype[$xx],
-                    'discount' => $rrdiscount[$xx],
-                    'price' => $rrprice[$xx],
-                    'total' => $rrtotal[$xx],
-                    'receipt_number' => 0,
-                    'period' => $rrperiod[$xx],
-                    'media_name' => $media_name[$xx],
-                    'media_price' => $media_price[$xx],
-                    'entrance_fee' => $entrance_fee[$xx],
-                    'approv_id' => auth()->user()->id,
-                    'approv_name' => auth()->user()->name,
-
-                    //'amount' => $request->get('book_old_price'),
-                ]);
-            } else {
-
-                $rdata = new SchoolPrice([
-                    'rid' => $id,
-                    'student_id' => $std_id[$xx],
-                    'subject' => $rrsub[$xx],
-                    'course_type' => $rrcourse[$xx],
-                    'level' => $rrlevel[$xx],
-                    'group' => $grp->group,
-                    'week' => $rrweek[$xx],
-                    'qty' => $rrqty[$xx],
-                    'book' => $rrbook[$xx],
-                    'bookprice' => $rrbookprice[$xx],
-                    'type' => 0,
-                    'discount' => $rrdiscount[$xx],
-                    'price' => $rrprice[$xx],
-                    'total' => $rrtotal[$xx],
-                    'receipt_number' => 0,
-                    'period' => $rrperiod[$xx],
-                    'media_name' => $media_name[$xx],
-                    'media_price' => $media_price[$xx],
-                    'entrance_fee' => $entrance_fee[$xx],
-                    'approv_id' => auth()->user()->id,
-                    'approv_name' => auth()->user()->name,
-
-                    //'amount' => $request->get('book_old_price'),
-                ]);
-            }
-            // dd($entrance_fee);
-
-            // print_r($rrtype);
-            // exit();
-            $rdata->save();
-            $SchoolPrice_new[] = $rdata->toArray();
-            $students = Student::where('id', $std_id[$xx])->get();
-
-            $updateStatus = $this->statusService->updateStatus($students);
+        $receipt_images = $this->FindPendingReceiptImages($request->get('img'));
+        if (!empty($receipt_images['missing'])) {
+            return response()->json(['errors' => $this->MissingReceiptImageErrors($receipt_images['missing'])]);
         }
 
-        $promotion_usages = [];
-        if ($request->has('calculated_promotion_touched') || $request->has('calculated_promotion_campaign_ids') || $request->has('calculated_promotion_campaign_id')) {
-            if (!empty($selected_calculated_promotions['selected'])) {
-                $promotion_usages = $this->receiptPromotionUsageService->replaceUsages(
-                    $id,
-                    $selected_calculated_promotions['selected'],
-                    auth()->user()->id,
-                    $receipt_context
+        // ย้ายรูปและบันทึกข้อมูลหลังตรวจสอบครบทุกเงื่อนไขแล้วเท่านั้น หากผิดพลาดระหว่างทางให้คืนค่าทั้งหมด
+        $new_images = [];
+        DB::beginTransaction();
+        try {
+            foreach ($receipt_images['uploads'] as $upload) {
+                $new_images[] = $this->MoveReceiptImage($upload);
+            }
+
+            $Receipt_School_old = $Receipt_School->toArray();
+
+            $update_data = $request->all();
+            $update_data['file_att'] = implode('|', array_merge(
+                $this->SplitReceiptImages($Receipt_School->file_att),
+                $new_images
+            ));
+            $update_data['type'] = $typeRec;
+            // Ensure is_vat is captured as 0 or 1
+            $update_data['is_vat'] = $request->get('is_vat', 1);
+            $update_data['referent_parent_id'] = $this->ResolveReceiptReferentParentId($request);
+            $update_data['referent_parent_name'] = $this->ResolveReceiptReferentParentName($request);
+
+            $Receipt_School->update($update_data);
+            $Receipt_School_arry = $Receipt_School->toArray();
+
+            foreach ($SchoolPrice as $price) {
+                $price->delete();
+            }
+            $SchoolPrice_new = [];
+            for ($xx = 0; $xx < count($rrsub); $xx++) {
+                $grp = Subject::find($rrsub[$xx]);
+
+                if ($rrcourse[$xx] === '3') {
+                    $rrbookprice[$xx] = null;
+                } else {
+                    $media_name[$xx] = null;
+                    $media_price[$xx] = null;
+                }
+
+                if ($rrtype[$xx] != "" && $rrtype[$xx] != NULL) {
+
+                    $rdata = new SchoolPrice([
+                        'rid' => $id,
+                        'student_id' => $std_id[$xx],
+                        'subject' => $rrsub[$xx],
+                        'course_type' => $rrcourse[$xx],
+                        'group' => $grp->group,
+                        'level' => $rrlevel[$xx],
+                        'week' => $rrweek[$xx],
+                        'qty' => $rrqty[$xx],
+                        'book' => $rrbook[$xx],
+                        'bookprice' => $rrbookprice[$xx],
+                        'type' => $rrtype[$xx],
+                        'discount' => $rrdiscount[$xx],
+                        'price' => $rrprice[$xx],
+                        'total' => $rrtotal[$xx],
+                        'receipt_number' => 0,
+                        'period' => $rrperiod[$xx],
+                        'media_name' => $media_name[$xx],
+                        'media_price' => $media_price[$xx],
+                        'entrance_fee' => $entrance_fee[$xx],
+                        'approv_id' => auth()->user()->id,
+                        'approv_name' => auth()->user()->name,
+
+                        //'amount' => $request->get('book_old_price'),
+                    ]);
+                } else {
+
+                    $rdata = new SchoolPrice([
+                        'rid' => $id,
+                        'student_id' => $std_id[$xx],
+                        'subject' => $rrsub[$xx],
+                        'course_type' => $rrcourse[$xx],
+                        'level' => $rrlevel[$xx],
+                        'group' => $grp->group,
+                        'week' => $rrweek[$xx],
+                        'qty' => $rrqty[$xx],
+                        'book' => $rrbook[$xx],
+                        'bookprice' => $rrbookprice[$xx],
+                        'type' => 0,
+                        'discount' => $rrdiscount[$xx],
+                        'price' => $rrprice[$xx],
+                        'total' => $rrtotal[$xx],
+                        'receipt_number' => 0,
+                        'period' => $rrperiod[$xx],
+                        'media_name' => $media_name[$xx],
+                        'media_price' => $media_price[$xx],
+                        'entrance_fee' => $entrance_fee[$xx],
+                        'approv_id' => auth()->user()->id,
+                        'approv_name' => auth()->user()->name,
+
+                        //'amount' => $request->get('book_old_price'),
+                    ]);
+                }
+                // dd($entrance_fee);
+
+                // print_r($rrtype);
+                // exit();
+                $rdata->save();
+                $SchoolPrice_new[] = $rdata->toArray();
+                $students = Student::where('id', $std_id[$xx])->get();
+
+                $updateStatus = $this->statusService->updateStatus($students);
+            }
+
+            $promotion_usages = [];
+            if ($request->has('calculated_promotion_touched') || $request->has('calculated_promotion_campaign_ids') || $request->has('calculated_promotion_campaign_id')) {
+                if (!empty($selected_calculated_promotions['selected'])) {
+                    $promotion_usages = $this->receiptPromotionUsageService->replaceUsages(
+                        $id,
+                        $selected_calculated_promotions['selected'],
+                        auth()->user()->id,
+                        $receipt_context
+                    );
+                } else {
+                    $this->receiptPromotionUsageService->clearUsage($id);
+                }
+            }
+
+            $promotion_warnings = collect($promotion_usages)
+                ->pluck('mismatch_reason')
+                ->filter()
+                ->values()
+                ->all();
+
+            $dataMergeOld = array_merge($Receipt_School_old, ['receipts' => $SchoolPrice_old]);
+            // dd($dataMergeOld);
+            $dataMergeNew = array_merge($Receipt_School_arry, [
+                'receipts' => $SchoolPrice_new,
+                'calculated_promotion_usages' => collect($promotion_usages)->map(function ($usage) {
+                    return $usage->toArray();
+                })->all(),
+            ]);
+            LogActivity::modelEvent($Receipt_School, 'receipt updated', $dataMergeOld, $dataMergeNew);
+
+            $response = ['success' => 'receipt updated successfully'];
+            if (!empty($promotion_warnings)) {
+                $response['warnings'] = $promotion_warnings;
+            }
+
+            DB::commit();
+        } catch (\Throwable $exception) {
+            DB::rollBack();
+            foreach ($new_images as $image) {
+                File::move(
+                    public_path('receipts_form_school/' . $image),
+                    public_path('receipt_form_school/' . $image)
                 );
-            } else {
-                $this->receiptPromotionUsageService->clearUsage($id);
             }
-        }
 
-        $promotion_warnings = collect($promotion_usages)
-            ->pluck('mismatch_reason')
-            ->filter()
-            ->values()
-            ->all();
-
-        $dataMergeOld = array_merge($Receipt_School_old, ['receipts' => $SchoolPrice_old]);
-        // dd($dataMergeOld);
-        $dataMergeNew = array_merge($Receipt_School_arry, [
-            'receipts' => $SchoolPrice_new,
-            'calculated_promotion_usages' => collect($promotion_usages)->map(function ($usage) {
-                return $usage->toArray();
-            })->all(),
-        ]);
-        LogActivity::modelEvent($Receipt_School, 'receipt updated', $dataMergeOld, $dataMergeNew);
-
-        $response = ['success' => 'receipt updated successfully'];
-        if (!empty($promotion_warnings)) {
-            $response['warnings'] = $promotion_warnings;
+            throw $exception;
         }
 
         return response()->json($response);
