@@ -1040,7 +1040,6 @@
 
             // 5. ตรวจสอบรายการ
             const items = document.querySelectorAll('.item-row');
-            let hasValidItem = false;
 
             items.forEach((item, index) => {
                 const description = item.querySelector('input[name*="[description]"]');
@@ -1054,18 +1053,16 @@
 
                 if (amount) {
                     const val = parseFloat(amount.value);
-                    if (!amount.value || isNaN(val) || val <= 0) {
+                    if (amount.value === '' || isNaN(val) || val < 0) {
                         errors.push(`รายการที่ ${index + 1}: กรุณาระบุจำนวนเงินให้ถูกต้อง`);
                         amount.classList.add('is-invalid');
                         if (!firstErrorField) firstErrorField = amount;
-                    } else {
-                        hasValidItem = true;
                     }
                 }
             });
 
-            if (!hasValidItem && items.length > 0) {
-                errors.push('กรุณาเพิ่มรายการอย่างน้อย 1 รายการที่มีจำนวนเงินมากกว่า 0');
+            if (items.length === 0) {
+                errors.push('กรุณาเพิ่มรายการอย่างน้อย 1 รายการ');
             }
 
             // แสดง error alert แดงด้านบน

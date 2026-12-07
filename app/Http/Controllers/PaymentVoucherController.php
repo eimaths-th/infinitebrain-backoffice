@@ -192,7 +192,7 @@ class PaymentVoucherController extends Controller
             // คำนวณยอดเงินรวม (Server-side calculation for security)
             $totalAmount = 0;
             foreach ($request->items as $item) {
-                if (!empty($item['description']) && $item['amount'] > 0) {
+                if (!empty($item['description']) && $item['amount'] >= 0) {
                     $totalAmount += $item['amount'];
                 }
             }
@@ -283,7 +283,7 @@ class PaymentVoucherController extends Controller
             // สร้างรายการย่อย
             $totalAmount = 0;
             foreach ($request->items as $index => $item) {
-                if (!empty($item['description']) && $item['amount'] > 0) {
+                if (!empty($item['description']) && $item['amount'] >= 0) {
                     $voucherItem = PaymentVoucherItem::create([
                         'payment_voucher_id' => $voucher->id,
                         'item_no' => $index + 1,
@@ -523,7 +523,7 @@ class PaymentVoucherController extends Controller
             // Calculate Amounts
             $totalAmount = 0;
             foreach ($request->items as $item) {
-                if (!empty($item['description']) && $item['amount'] > 0) {
+                if (!empty($item['description']) && $item['amount'] >= 0) {
                     $totalAmount += $item['amount'];
                 }
             }
@@ -614,7 +614,7 @@ class PaymentVoucherController extends Controller
             $voucher->items()->delete();
 
             foreach ($request->items as $index => $item) {
-                if (!empty($item['description']) && $item['amount'] > 0) {
+                if (!empty($item['description']) && $item['amount'] >= 0) {
                     $voucherItem = PaymentVoucherItem::create([
                         'payment_voucher_id' => $voucher->id,
                         'item_no' => $index + 1,
